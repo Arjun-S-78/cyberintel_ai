@@ -49,6 +49,7 @@ def e2e_client(tmp_path: Path, monkeypatch) -> Iterator[TestClient]:
         "app.api.ingestion",
         "app.api.processing",
         "app.api.investigate",
+        "app.api.realtime",
         "app.evaluation.runner",
         "app.auth.dependencies",
         "app.auth.security",
@@ -173,7 +174,58 @@ def test_full_e2e_workflow(e2e_client: TestClient) -> None:
     assert corr_res.json()["priority_tier"] == "P0-CRITICAL"
     assert len(corr_res.json()["mapped_attack"]) >= 1
 
-    # 6. Audit log contains login, login_failed, ingest, search, eval_run
+    # 5b. Threat Knowledge Graph
+    graph_res = e2e_client.get("/api/intelligence/graph", params={"cve_id": "CVE-2021-44228"}, headers=admin_headers)
+    assert graph_res.status_code == 200
+    graph_body = graph_res.json()
+    assert any(n["kind"] == "cve" for n in graph_body["nodes"])
+    assert len(graph_body["edges"]) >= 1
+
+    # 5c. Passive SBOM Exposure Analysis
+    exp_res = e2e_client.post(
+        "/api/exposure/analyze",
+        headers=admin_headers,
+        json={"filename": "requirements.txt", "content": "log4j-core==2.14.1\nfastapi==0.115.6"},
+    )
+    assert exp_res.status_code == 200
+    exp_body = exp_res.json()
+    assert exp_body["packages_parsed"] == 2
+    assert "log4j-core" in exp_body["matched_packages"]
+    assert exp_body["findings"][0]["cve_id"] == "CVE-2021-44228"
+
+    # 5d. Real-Time Watchlists, Alerts & SSE Stream
+    wl_res = e2e_client.post(
+        "/api/realtime/watchlists",
+        headers=admin_headers,
+        json={"name": "Fortinet Watch", "keyword": "fortinet", "min_risk_score": 50, "kev_only": True},
+    )
+    assert wl_res.status_code == 201
+    sync_res = e2e_client.post("/api/realtime/sync-now", headers=admin_headers, json={"mode": "evaluate"})
+    assert sync_res.status_code == 200
+
+    alerts_res = e2e_client.get("/api/realtime/alerts", headers=admin_headers)
+    assert alerts_res.status_code == 200
+    alerts = alerts_res.json()
+    assert len(alerts) >= 1
+    read_res = e2e_client.patch(f"/api/realtime/alerts/{alerts[0]['id']}/read", headers=admin_headers)
+    assert read_res.status_code == 200 and read_res.json()["is_read"] is True
+
+    sse_res = e2e_client.get("/api/realtime/stream", params={"once": "true"})
+    assert sse_res.status_code == 200
+    assert "event: connected" in sse_res.text
+
+    # 5e. Streaming RAG Investigation
+    stream_res = e2e_client.post(
+        "/api/investigate/stream",
+        headers=admin_headers,
+        json={"query": "CVE-2021-44228 Log4j2", "system": "hybrid_rerank", "top_k": 4},
+    )
+    assert stream_res.status_code == 200
+    assert "event: stage" in stream_res.text
+    assert "event: token" in stream_res.text
+    assert "event: complete" in stream_res.text
+
+    # 6. Audit log contains login, login_failed, ingest, search, eval_run, exposure_scan
     logs = e2e_client.get("/api/audit-logs", headers=admin_headers).json()
     actions = {entry["action"] for entry in logs}
-    assert {"login", "login_failed", "ingest", "search", "eval_run"} <= actions
+    assert {"login", "login_failed", "ingest", "search", "eval_run", "exposure_scan"} <= actions

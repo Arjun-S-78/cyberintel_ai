@@ -221,3 +221,43 @@ class EvalSystemResult(Base):
     per_query: Mapped[list] = mapped_column(JSONB, default=list)
 
     run: Mapped[EvalRun] = relationship(back_populates="system_results")
+
+
+class WatchlistRule(Base):
+    """Monitored vendor, product, CVE, or technique keyword rule for real-time alerts."""
+
+    __tablename__ = "watchlist_rules"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(String(128))
+    keyword: Mapped[str] = mapped_column(String(128), index=True)
+    min_risk_score: Mapped[int] = mapped_column(Integer, default=40)
+    kev_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = _now()
+
+    alerts: Mapped[list["ThreatAlert"]] = relationship(back_populates="rule", cascade="all, delete-orphan")
+
+
+class ThreatAlert(Base):
+    """Deduplicated real-time threat alert generated when ingested intel matches a WatchlistRule."""
+
+    __tablename__ = "threat_alerts"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "source", "external_id", name="rule_doc"),
+        CheckConstraint("source IN ('nvd','kev','attack')", name="source"),
+        Index("ix_threat_alerts_created_at", "created_at"),
+    )
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    rule_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("watchlist_rules.id", ondelete="CASCADE"), index=True)
+    source: Mapped[str] = mapped_column(String(16))
+    external_id: Mapped[str] = mapped_column(String(64))
+    title: Mapped[str] = mapped_column(Text)
+    risk_score: Mapped[int] = mapped_column(Integer, default=0)
+    priority_tier: Mapped[str] = mapped_column(String(24), default="P2-MEDIUM")
+    summary: Mapped[str] = mapped_column(Text)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = _now()
+
+    rule: Mapped[WatchlistRule] = relationship(back_populates="alerts")

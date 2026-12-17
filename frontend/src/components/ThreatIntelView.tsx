@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
-import { Activity, AlertTriangle, ExternalLink, Search, ShieldAlert } from "lucide-react";
-import { api, CorrelatedVuln, IntelligenceOverview } from "../api/client";
+import { Activity, AlertTriangle, ExternalLink, Network, Search, ShieldAlert } from "lucide-react";
+import { api, CorrelatedVuln, IntelligenceOverview, ThreatGraphData } from "../api/client";
+import { ThreatGraph } from "./ThreatGraph";
 
 export function ThreatIntelView({
   onInvestigateQuery,
@@ -9,12 +10,14 @@ export function ThreatIntelView({
 }) {
   const [overview, setOverview] = useState<IntelligenceOverview | null>(null);
   const [selected, setSelected] = useState<CorrelatedVuln | null>(null);
+  const [graphData, setGraphData] = useState<ThreatGraphData>({ nodes: [], edges: [] });
   const [error, setError] = useState<string | null>(null);
 
   const load = async () => {
     try {
-      const data = await api.intelligenceOverview(25);
+      const [data, graph] = await Promise.all([api.intelligenceOverview(25), api.threatGraph(undefined, 4)]);
       setOverview(data);
+      setGraphData(graph);
       if (data.prioritized_vulnerabilities.length > 0 && !selected) {
         setSelected(data.prioritized_vulnerabilities[0]);
       }
@@ -27,13 +30,17 @@ export function ThreatIntelView({
     load();
   }, []);
 
-  if (error) {
-    return <div className="error-banner">{error}</div>;
-  }
+  const selectCve = async (vuln: CorrelatedVuln) => {
+    setSelected(vuln);
+    try {
+      setGraphData(await api.threatGraph(vuln.cve_id, 1));
+    } catch {
+      // keep existing graph on transient error
+    }
+  };
 
-  if (!overview) {
-    return <div className="card muted">Loading threat correlation posture...</div>;
-  }
+  if (error) return <div className="error-banner">{error}</div>;
+  if (!overview) return <div className="card muted">Loading threat correlation posture...</div>;
 
   return (
     <div>
@@ -67,53 +74,62 @@ export function ThreatIntelView({
         </div>
       ) : (
         <>
+          <div className="card">
+            <div className="row-gap" style={{ justifyContent: "space-between", marginBottom: 10 }}>
+              <h2 className="card-title" style={{ margin: 0 }}>
+                <Network size={18} color="var(--accent)" />
+                Interactive Threat Attack-Path Graph
+                {selected ? ` — ${selected.cve_id}` : ""}
+              </h2>
+              <button
+                className="btn"
+                onClick={() => api.threatGraph(undefined, 5).then(setGraphData).catch(() => undefined)}
+              >
+                Show Top CVEs Graph
+              </button>
+            </div>
+            <ThreatGraph data={graphData} />
+          </div>
+
           <div className="grid-2">
             <div className="card">
               <h3 className="card-title">
                 <Activity size={17} color="var(--accent)" /> Top Weaknesses (CWE)
               </h3>
-              {overview.top_cwes.length === 0 ? (
-                <p className="muted">No CWE metadata available.</p>
-              ) : (
-                overview.top_cwes.map((item) => {
-                  const pct = Math.min(100, (item.count / Math.max(1, overview.total_unique_cves)) * 100);
-                  return (
-                    <div key={item.cwe} style={{ marginBottom: 10 }}>
-                      <div className="row-gap" style={{ justifyContent: "space-between", marginBottom: 4 }}>
-                        <span className="mono">{item.cwe}</span>
-                        <span className="muted">{item.count} CVEs</span>
-                      </div>
-                      <div className="bar-track">
-                        <div className="bar-fill" style={{ width: `${pct}%` }} />
-                      </div>
+              {overview.top_cwes.map((item) => {
+                const pct = Math.min(100, (item.count / Math.max(1, overview.total_unique_cves)) * 100);
+                return (
+                  <div key={item.cwe} style={{ marginBottom: 10 }}>
+                    <div className="row-gap" style={{ justifyContent: "space-between", marginBottom: 4 }}>
+                      <span className="mono">{item.cwe}</span>
+                      <span className="muted">{item.count} CVEs</span>
                     </div>
-                  );
-                })
-              )}
+                    <div className="bar-track">
+                      <div className="bar-fill" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
             <div className="card">
               <h3 className="card-title">
                 <ShieldAlert size={17} color="var(--purple)" /> MITRE ATT&amp;CK Coverage by Tactic
               </h3>
-              {overview.attack_tactics.length === 0 ? (
-                <p className="muted">No ATT&amp;CK tactics ingested yet.</p>
-              ) : (
-                <div className="row-gap">
-                  {overview.attack_tactics.map((t) => (
-                    <span key={t.tactic} className="pill attack mono">
-                      {t.tactic}: {t.count}
-                    </span>
-                  ))}
-                </div>
-              )}
+              <div className="row-gap">
+                {overview.attack_tactics.map((t) => (
+                  <span key={t.tactic} className="pill attack mono">
+                    {t.tactic}: {t.count}
+                  </span>
+                ))}
+              </div>
             </div>
           </div>
 
           <div className="card">
             <h2 className="card-title">
               <AlertTriangle size={18} color="var(--amber)" />
-              Cross-Source Prioritized Risk Queue (NVD + CISA KEV + ATT&amp;CK)
+              Cross-Source Prioritized Risk Queue (Click row to inspect graph &amp; dossier)
             </h2>
             <div className="table-wrap">
               <table>
@@ -136,7 +152,7 @@ export function ThreatIntelView({
                         cursor: "pointer",
                         background: selected?.cve_id === v.cve_id ? "rgba(56, 189, 248, 0.08)" : undefined,
                       }}
-                      onClick={() => setSelected(v)}
+                      onClick={() => selectCve(v)}
                     >
                       <td style={{ minWidth: 110 }}>
                         <strong className="mono">{v.risk_score}/100</strong>
@@ -210,16 +226,13 @@ export function ThreatIntelView({
               )}
 
               {selected.mapped_attack.length > 0 && (
-                <div>
-                  <h4 style={{ margin: "12px 0 8px" }}>Correlated MITRE ATT&amp;CK Techniques</h4>
-                  <div className="row-gap">
-                    {selected.mapped_attack.map((m) => (
-                      <span key={m.external_id} className="pill attack">
-                        <strong className="mono">{m.external_id}</strong> {m.name}
-                        {m.tactics ? ` (${m.tactics})` : ""}
-                      </span>
-                    ))}
-                  </div>
+                <div className="row-gap" style={{ marginTop: 10 }}>
+                  {selected.mapped_attack.map((m) => (
+                    <span key={m.external_id} className="pill attack">
+                      <strong className="mono">{m.external_id}</strong> {m.name}
+                      {m.tactics ? ` (${m.tactics})` : ""}
+                    </span>
+                  ))}
                 </div>
               )}
             </div>

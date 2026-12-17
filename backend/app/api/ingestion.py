@@ -18,6 +18,7 @@ from app.db.session import SessionLocal, get_db
 from app.ingestion.sample_data import load_sample_corpus
 from app.ingestion.schemas import SourceName
 from app.ingestion.service import create_ingestion_run, run_ingestion
+from app.realtime import alert_hub, ensure_default_watchlists, evaluate_watchlists
 
 router = APIRouter(prefix="/api", tags=["ingestion"])
 
@@ -167,6 +168,8 @@ def trigger_ingestion_run(
             status_code=status.HTTP_502_BAD_GATEWAY,
             detail=f"Ingestion run {run.id} failed: {run.error}",
         )
+    ensure_default_watchlists(db)
+    evaluate_watchlists(db, hub=alert_hub)
     return run
 
 
@@ -186,6 +189,8 @@ def seed_sample_corpus(
             detail=f"Sample corpus loaded, but vector indexing failed: {exc}",
         ) from exc
 
+    ensure_default_watchlists(db)
+    evaluate_watchlists(db, hub=alert_hub)
     record_audit_log(
         db,
         action="ingest",

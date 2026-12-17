@@ -237,6 +237,82 @@ export interface IntelligenceOverview {
   prioritized_vulnerabilities: CorrelatedVuln[];
 }
 
+export interface ThreatGraphNode {
+  id: string;
+  kind: "cve" | "cwe" | "product" | "attack" | "mitigation";
+  label: string;
+  risk_score?: number;
+  priority_tier?: string;
+  in_kev?: boolean;
+  title?: string;
+  tactics?: string;
+}
+
+export interface ThreatGraphEdge {
+  source: string;
+  target: string;
+  relation: string;
+}
+
+export interface ThreatGraphData {
+  nodes: ThreatGraphNode[];
+  edges: ThreatGraphEdge[];
+}
+
+export interface WatchlistRule {
+  id: string;
+  name: string;
+  keyword: string;
+  min_risk_score: number;
+  kev_only: boolean;
+  is_active: boolean;
+  created_at: string;
+}
+
+export interface ThreatAlert {
+  id: string;
+  rule_id: string;
+  source: SourceName;
+  external_id: string;
+  title: string;
+  risk_score: number;
+  priority_tier: string;
+  summary: string;
+  is_read: boolean;
+  created_at: string;
+}
+
+export interface ExposureFinding {
+  package: string;
+  detected_version: string | null;
+  cve_id: string;
+  title: string;
+  risk_score: number;
+  priority_tier: string;
+  cvss_score: number | null;
+  in_kev: boolean;
+  ransomware_use: string | null;
+  due_date: string | null;
+  required_action: string | null;
+  mapped_attack: Array<{
+    external_id: string;
+    name: string;
+    entity_type: string;
+    tactics: string;
+    url: string;
+  }>;
+  nvd_url: string | null;
+}
+
+export interface ExposureReport {
+  format_detected: string;
+  packages_parsed: number;
+  matched_packages: string[];
+  unmatched_packages: string[];
+  overall_exposure_score: number;
+  findings: ExposureFinding[];
+}
+
 const TOKEN_KEY = "cyberintel_token";
 
 export function getStoredToken(): string | null {
@@ -271,7 +347,67 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new Error(message);
   }
+  if (res.status === 204) {
+    return undefined as T;
+  }
   return (await res.json()) as T;
+}
+
+export async function investigateStream(
+  body: {
+    query: string;
+    system: RetrievalSystem;
+    top_k: number;
+    sources?: SourceName[];
+    kev_only?: boolean;
+    min_cvss?: number;
+  },
+  callbacks: {
+    onStage: (evt: { stage: string; latency_ms: number; hits?: number; faithfulness?: number; coverage?: number }) => void;
+    onToken: (text: string) => void;
+    onComplete: (res: InvestigateResponse) => void;
+    onError: (message: string) => void;
+  },
+): Promise<void> {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  const token = getStoredToken();
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+
+  const res = await fetch("/api/investigate/stream", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+  if (!res.ok || !res.body) {
+    throw new Error(`HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const frames = buffer.split("\n\n");
+    buffer = frames.pop() ?? "";
+
+    for (const frame of frames) {
+      let eventName = "message";
+      const dataLines: string[] = [];
+      for (const line of frame.split("\n")) {
+        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+      }
+      if (dataLines.length === 0) continue;
+      const parsed = JSON.parse(dataLines.join("\n"));
+      if (eventName === "stage") callbacks.onStage(parsed);
+      else if (eventName === "token") callbacks.onToken(String(parsed.text ?? ""));
+      else if (eventName === "complete") callbacks.onComplete(parsed as InvestigateResponse);
+      else if (eventName === "error") callbacks.onError(String(parsed.detail ?? "Stream error"));
+    }
+  }
 }
 
 export const api = {
@@ -343,8 +479,34 @@ export const api = {
     }),
   me: () => request<UserProfile>("/api/auth/me"),
   listAuditLogs: () => request<AuditLogEntry[]>("/api/audit-logs?limit=50"),
+
   intelligenceOverview: (limit = 20) =>
     request<IntelligenceOverview>(`/api/intelligence/overview?limit=${limit}`),
   correlateCve: (cveId: string) =>
     request<CorrelatedVuln>(`/api/intelligence/correlate/${encodeURIComponent(cveId)}`),
+  threatGraph: (cveId?: string, limit = 5) => {
+    const qs = new URLSearchParams({ limit: String(limit) });
+    if (cveId) qs.set("cve_id", cveId);
+    return request<ThreatGraphData>(`/api/intelligence/graph?${qs.toString()}`);
+  },
+
+  listWatchlists: () => request<WatchlistRule[]>("/api/realtime/watchlists"),
+  createWatchlist: (body: { name: string; keyword: string; min_risk_score: number; kev_only: boolean }) =>
+    request<WatchlistRule>("/api/realtime/watchlists", { method: "POST", body: JSON.stringify(body) }),
+  deleteWatchlist: (id: string) =>
+    request<void>(`/api/realtime/watchlists/${id}`, { method: "DELETE" }),
+  listAlerts: (unreadOnly = false) =>
+    request<ThreatAlert[]>(`/api/realtime/alerts?unread_only=${unreadOnly}`),
+  markAlertRead: (id: string) =>
+    request<ThreatAlert>(`/api/realtime/alerts/${id}/read`, { method: "PATCH" }),
+  markAllAlertsRead: () =>
+    request<{ marked_read: number }>("/api/realtime/alerts/read-all", { method: "POST" }),
+  syncRealtimeNow: (body: { mode: "evaluate" | "sample" | "live"; source?: SourceName; max_records?: number }) =>
+    request<{ mode: string; documents_updated: number; chunks_indexed: number; new_alerts: number }>(
+      "/api/realtime/sync-now",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
+
+  analyzeExposure: (body: { filename: string; content: string }) =>
+    request<ExposureReport>("/api/exposure/analyze", { method: "POST", body: JSON.stringify(body) }),
 };

@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth import get_authorized_user
 from app.db.models import User
 from app.db.session import get_db
-from app.intelligence import build_correlated_vulnerabilities, build_intelligence_overview
+from app.intelligence import build_correlated_vulnerabilities, build_intelligence_overview, build_threat_graph
 
 router = APIRouter(prefix="/api/intelligence", tags=["intelligence"])
 
@@ -74,3 +74,14 @@ def correlate_cve(
     if match is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"{target} not found in corpus")
     return CorrelatedVulnOut(**asdict(match))
+
+
+@router.get("/graph")
+def get_threat_graph(
+    cve_id: str | None = None,
+    limit: int = Query(default=5, ge=1, le=20),
+    db: Session = Depends(get_db),
+    _: User | None = Depends(get_authorized_user),
+) -> dict[str, object]:
+    """Return interactive threat knowledge graph nodes and edges."""
+    return build_threat_graph(db, cve_id=cve_id, limit=limit)

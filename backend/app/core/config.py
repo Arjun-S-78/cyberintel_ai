@@ -32,6 +32,7 @@ class Settings(BaseSettings):
 
     require_auth: bool = False
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173,http://localhost:3000"
+    realtime_poll_seconds: int = 0
 
     data_dir: str = "./data"
     nvd_api_url: str = "https://services.nvd.nist.gov/rest/json/cves/2.0"

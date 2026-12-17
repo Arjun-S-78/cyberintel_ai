@@ -27,6 +27,7 @@ from app.evaluation.metrics import (
     recall_at_k,
 )
 from app.evidence import verify_evidence
+from app.exposure import parse_manifest
 from app.generation import generate_cited_answer
 from app.hybrid import HybridRetriever, reciprocal_rank_fusion
 from app.intelligence import compute_risk_score
@@ -330,3 +331,17 @@ def test_risk_score_prioritizes_kev_and_ransomware() -> None:
     )
     assert low_score == 16
     assert low_tier == "P3-LOW"
+
+
+def test_parse_manifest_supports_requirements_package_json_and_cyclonedx() -> None:
+    fmt1, pkgs1 = parse_manifest("log4j-core==2.14.1\n# comment\nfastapi>=0.115.0", filename="requirements.txt")
+    assert fmt1 == "requirements.txt"
+    assert [(p.name, p.version) for p in pkgs1] == [("log4j-core", "2.14.1"), ("fastapi", "0.115.0")]
+
+    fmt2, pkgs2 = parse_manifest('{"dependencies": {"express": "^4.18.0"}}', filename="package.json")
+    assert fmt2 == "package.json"
+    assert pkgs2[0].name == "express"
+
+    fmt3, pkgs3 = parse_manifest('{"bomFormat": "CycloneDX", "components": [{"name": "fortios", "version": "7.4.2"}]}', filename="sbom.json")
+    assert fmt3 == "cyclonedx"
+    assert pkgs3[0].name == "fortios"
